@@ -34,9 +34,15 @@ router.get('/servicos', async (_req, res) => {
 router.get('/horarios-disponiveis', async (req, res) => {
   const data = req.query.data || todayYmd()
   const profissionalId = req.query.profissional_id || null
+  const servicoId = req.query.servico_id || null
 
   try {
-    const horarios = await horariosDisponiveis({ data, profissionalId })
+    let duracaoMin = null
+    if (servicoId) {
+      const { data: servico } = await supabaseAdmin.from('servicos').select('tempo_min').eq('id', servicoId).maybeSingle()
+      duracaoMin = servico?.tempo_min || null
+    }
+    const horarios = await horariosDisponiveis({ data, profissionalId, duracaoMin })
     res.json({ data, horarios })
   } catch (err) {
     if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
@@ -47,19 +53,21 @@ router.get('/horarios-disponiveis', async (req, res) => {
 
 router.post('/agendamentos', async (req, res) => {
   const {
-    telefone, nome_cliente: nomeCliente, data, hora,
+    telefone, nome_paciente: nomePacienteBody, nome_cliente: nomeClienteLegado, data, hora,
     servico_id: servicoId, profissional_id: profissionalId,
     tipo_consulta: tipoConsulta, motivo,
   } = req.body || {}
+  // aceita "nome_cliente" por compatibilidade com fluxos n8n já publicados
+  const nomePaciente = nomePacienteBody || nomeClienteLegado
 
-  if (!telefone || !nomeCliente || !data || !hora) {
-    return res.status(400).json({ error: 'telefone, nome_cliente, data e hora são obrigatórios.' })
+  if (!telefone || !nomePaciente || !data || !hora) {
+    return res.status(400).json({ error: 'telefone, nome_paciente, data e hora são obrigatórios.' })
   }
 
   try {
     const agendamento = await criarAgendamento({
       telefone,
-      nomePaciente: nomeCliente,
+      nomePaciente,
       data,
       hora,
       servicoId: servicoId || null,

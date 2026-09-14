@@ -1,10 +1,13 @@
 import { supabaseAdmin } from '../supabase.js'
-import { generateHours, weekdayOf } from '../utils/horarios.js'
+import { generateHours, weekdayOf, toMinutes } from '../utils/horarios.js'
 
 // Retorna os horários livres para uma data, considerando: horário geral da
 // clínica, dia da semana, exceções (feriados) da clínica, folga/exceção do
-// profissional (se informado) e agendamentos já ocupados naquele dia.
-export async function horariosDisponiveis({ data, profissionalId }) {
+// profissional (se informado), a duração do serviço desejado e os
+// agendamentos já ocupados naquele dia — bloqueando qualquer horário cujo
+// intervalo [início, início+duração) colida com um agendamento existente,
+// não só o exato horário de início dele.
+export async function horariosDisponiveis({ data, profissionalId, duracaoMin }) {
   const [{ data: cfgHor }, { data: cfgSemana }, { data: excecaoClinica }] = await Promise.all([
     supabaseAdmin.from('config_horarios').select('*').eq('id', 1).single(),
     supabaseAdmin.from('config_semana').select('*').eq('id', 1).single(),
@@ -49,11 +52,14 @@ export async function horariosDisponiveis({ data, profissionalId }) {
     if (excecaoProf?.fim) fim = excecaoProf.fim
   }
 
+  const duracao = duracaoMin || profissional?.duracao_padrao_min || cfgHor.interval_min || 30
+  const fimMin = toMinutes(fim)
+
   const allHours = generateHours(inicio, fim, cfgHor.interval_min, cfgHor.break_start, cfgHor.break_end)
 
   let query = supabaseAdmin
     .from('agendamentos')
-    .select('hora, profissional_id')
+    .select('hora, servico_tempo_min, profissional_id')
     .eq('data', data)
     .neq('status', 'cancelado')
 
@@ -62,6 +68,15 @@ export async function horariosDisponiveis({ data, profissionalId }) {
   const { data: agendamentos, error: agErr } = await query
   if (agErr) throw agErr
 
-  const ocupados = new Set((agendamentos || []).map((a) => a.hora.slice(0, 5)))
-  return allHours.filter((h) => !ocupados.has(h))
+  const ocupados = (agendamentos || []).map((a) => {
+    const inicioOcupado = toMinutes(a.hora.slice(0, 5))
+    return { inicio: inicioOcupado, fim: inicioOcupado + (a.servico_tempo_min || 30) }
+  })
+
+  return allHours.filter((h) => {
+    const inicioCandidato = toMinutes(h)
+    const fimCandidato = inicioCandidato + duracao
+    if (fimCandidato > fimMin) return false
+    return !ocupados.some((o) => inicioCandidato < o.fim && fimCandidato > o.inicio)
+  })
 }

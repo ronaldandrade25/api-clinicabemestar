@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { supabaseAdmin } from '../supabase.js'
-import { criarAgendamento, concluirAgendamento } from '../services/agendamentos.js'
+import { criarAgendamento, concluirAgendamento, verificarSobreposicao } from '../services/agendamentos.js'
 
 const router = Router()
 
@@ -50,6 +50,29 @@ router.post('/', async (req, res) => {
 
 // PUT /api/agendamentos/:id — edição livre de campos (admin já está autenticado)
 router.put('/:id', async (req, res) => {
+  if (req.body?.data || req.body?.hora) {
+    const { data: atual, error: buscaErr } = await supabaseAdmin
+      .from('agendamentos')
+      .select('profissional_id, data, hora, servico_tempo_min')
+      .eq('id', req.params.id)
+      .maybeSingle()
+    if (buscaErr) return res.status(500).json({ error: buscaErr.message })
+    if (!atual) return res.status(404).json({ error: 'Não encontrado.' })
+
+    try {
+      await verificarSobreposicao({
+        profissionalId: req.body.profissional_id || atual.profissional_id,
+        data: req.body.data || atual.data,
+        hora: req.body.hora || atual.hora.slice(0, 5),
+        tempoMin: req.body.servico_tempo_min || atual.servico_tempo_min || 30,
+        ignorarAgendamentoId: req.params.id,
+      })
+    } catch (err) {
+      if (err.code === 'SLOT_TAKEN') return res.status(409).json({ error: err.message })
+      throw err
+    }
+  }
+
   const { data, error } = await supabaseAdmin
     .from('agendamentos')
     .update(req.body)

@@ -52,9 +52,15 @@ router.get('/servicos/:id/profissionais', async (req, res) => {
 router.get('/horarios-disponiveis', async (req, res) => {
   const data = req.query.data || todayYmd()
   const profissionalId = req.query.profissional_id || null
+  const servicoId = req.query.servico_id || null
 
   try {
-    const horarios = await horariosDisponiveis({ data, profissionalId })
+    let duracaoMin = null
+    if (servicoId) {
+      const { data: servico } = await supabaseAdmin.from('servicos').select('tempo_min').eq('id', servicoId).maybeSingle()
+      duracaoMin = servico?.tempo_min || null
+    }
+    const horarios = await horariosDisponiveis({ data, profissionalId, duracaoMin })
     res.json({ data, horarios })
   } catch (err) {
     if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })

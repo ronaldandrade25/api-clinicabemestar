@@ -1,5 +1,37 @@
 import { supabaseAdmin } from '../supabase.js'
 import { encontrarOuCriarPaciente, limparTelefone } from './pacientes.js'
+import { toMinutes } from '../utils/horarios.js'
+
+// Verifica se [hora, hora+tempoMin) do novo agendamento colide com algum
+// agendamento já ativo do mesmo profissional naquela data. A constraint
+// única do banco (profissional_id, data, hora) só barra o exato mesmo
+// horário de início — não impede, por exemplo, marcar às 9:30 quando já
+// existe uma consulta de 60 min começando às 9:00. Essa checagem cobre
+// esse caso, para qualquer forma de agendar (site, admin ou WhatsApp).
+export async function verificarSobreposicao({ profissionalId, data, hora, tempoMin, ignorarAgendamentoId }) {
+  const inicioNovo = toMinutes(hora)
+  const fimNovo = inicioNovo + tempoMin
+
+  let query = supabaseAdmin
+    .from('agendamentos')
+    .select('id, hora, servico_tempo_min')
+    .eq('profissional_id', profissionalId)
+    .eq('data', data)
+    .neq('status', 'cancelado')
+
+  if (ignorarAgendamentoId) query = query.neq('id', ignorarAgendamentoId)
+
+  const { data: existentes, error } = await query
+  if (error) throw error
+
+  const colide = (existentes || []).some((a) => {
+    const inicio = toMinutes(a.hora.slice(0, 5))
+    const fim = inicio + (a.servico_tempo_min || 30)
+    return inicioNovo < fim && fimNovo > inicio
+  })
+
+  if (colide) throw Object.assign(new Error('Este horário já está reservado.'), { code: 'SLOT_TAKEN' })
+}
 
 // Cria um agendamento validando serviço/profissional e resolvendo o paciente
 // pelo telefone (cria o cadastro se for a primeira vez). Usado tanto pelo
@@ -25,6 +57,9 @@ export async function criarAgendamento({ telefone, nomePaciente, data, hora, ser
     if (!profissional) throw Object.assign(new Error('Nenhum profissional disponível.'), { code: 'NOT_FOUND' })
   }
 
+  const tempoMin = servico?.tempo_min || profissional.duracao_padrao_min || 30
+  await verificarSobreposicao({ profissionalId: profissional.id, data, hora, tempoMin })
+
   const paciente = await encontrarOuCriarPaciente({ telefone, nome: nomePaciente })
 
   const { data: agendamento, error } = await supabaseAdmin
@@ -38,7 +73,7 @@ export async function criarAgendamento({ telefone, nomePaciente, data, hora, ser
       servico_id: servico?.id || null,
       servico_nome: servico?.nome || null,
       servico_valor: servico?.valor || null,
-      servico_tempo_min: servico?.tempo_min || profissional.duracao_padrao_min || 30,
+      servico_tempo_min: tempoMin,
       data,
       hora,
       tipo_consulta: tipoConsulta === 'retorno' ? 'retorno' : 'primeira_vez',
@@ -88,6 +123,14 @@ export function validarDonoPorTelefone(agendamento, telefone) {
 export async function reagendar(id, { telefone, novaData, novaHora }) {
   const agendamento = await obterAgendamentoOuFalhar(id)
   validarDonoPorTelefone(agendamento, telefone)
+
+  await verificarSobreposicao({
+    profissionalId: agendamento.profissional_id,
+    data: novaData,
+    hora: novaHora,
+    tempoMin: agendamento.servico_tempo_min || 30,
+    ignorarAgendamentoId: id,
+  })
 
   const { data, error } = await supabaseAdmin
     .from('agendamentos')

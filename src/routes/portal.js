@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { supabaseAdmin } from '../supabase.js'
-import { concluirAgendamento } from '../services/agendamentos.js'
+import { concluirAgendamento, verificarSobreposicao } from '../services/agendamentos.js'
+import { limparTelefone } from '../services/pacientes.js'
 import { todayYmd } from '../utils/horarios.js'
 
 // Portal do profissional: todas as rotas aqui já passam por requireAuth +
@@ -9,17 +10,30 @@ import { todayYmd } from '../utils/horarios.js'
 // um profissional nunca enxerga ou altera dados de outro.
 const router = Router()
 
+// Um paciente é "do" profissional se já existe algum agendamento entre os
+// dois, ou se foi ele mesmo quem cadastrou o paciente pelo portal.
 async function pacienteVinculado(profissionalId, pacienteId) {
-  const { count } = await supabaseAdmin
-    .from('agendamentos')
-    .select('id', { count: 'exact', head: true })
-    .eq('profissional_id', profissionalId)
-    .eq('paciente_id', pacienteId)
-  return (count || 0) > 0
+  const [{ count }, { data: paciente }] = await Promise.all([
+    supabaseAdmin
+      .from('agendamentos')
+      .select('id', { count: 'exact', head: true })
+      .eq('profissional_id', profissionalId)
+      .eq('paciente_id', pacienteId),
+    supabaseAdmin.from('pacientes').select('cadastrado_por_profissional_id').eq('id', pacienteId).maybeSingle(),
+  ])
+  return (count || 0) > 0 || paciente?.cadastrado_por_profissional_id === profissionalId
 }
 
 router.get('/me', (req, res) => {
   res.json(req.profissional)
+})
+
+// GET /api/portal/horarios-clinica — horário geral da clínica (somente
+// leitura), usado para desenhar a grade de horários da agenda no portal.
+router.get('/horarios-clinica', async (_req, res) => {
+  const { data, error } = await supabaseAdmin.from('config_horarios').select('*').eq('id', 1).maybeSingle()
+  if (error) return res.status(500).json({ error: error.message })
+  res.json(data)
 })
 
 // PUT /api/portal/me  { dias_folga: [0..6], duracao_padrao_min, whatsapp, horario_inicio, horario_fim }
@@ -81,6 +95,28 @@ router.put('/agendamentos/:id/concluir', async (req, res) => {
 router.put('/agendamentos/:id/reagendar', async (req, res) => {
   const { data, hora } = req.body || {}
   if (!data || !hora) return res.status(400).json({ error: 'data e hora são obrigatórios.' })
+
+  const { data: atual, error: buscaErr } = await supabaseAdmin
+    .from('agendamentos')
+    .select('servico_tempo_min')
+    .eq('id', req.params.id)
+    .eq('profissional_id', req.profissional.id)
+    .maybeSingle()
+  if (buscaErr) return res.status(500).json({ error: buscaErr.message })
+  if (!atual) return res.status(404).json({ error: 'Agendamento não encontrado.' })
+
+  try {
+    await verificarSobreposicao({
+      profissionalId: req.profissional.id,
+      data,
+      hora,
+      tempoMin: atual.servico_tempo_min || 30,
+      ignorarAgendamentoId: req.params.id,
+    })
+  } catch (err) {
+    if (err.code === 'SLOT_TAKEN') return res.status(409).json({ error: err.message })
+    throw err
+  }
 
   const { data: atualizado, error } = await supabaseAdmin
     .from('agendamentos')
@@ -150,18 +186,53 @@ router.delete('/excecoes/:excecaoId', async (req, res) => {
 // ============================================================================
 
 router.get('/pacientes', async (req, res) => {
-  const { data: agendamentos, error: agErr } = await supabaseAdmin
-    .from('agendamentos')
-    .select('paciente_id')
-    .eq('profissional_id', req.profissional.id)
-  if (agErr) return res.status(500).json({ error: agErr.message })
+  const [{ data: agendamentos, error: agErr }, { data: cadastrados, error: cadErr }] = await Promise.all([
+    supabaseAdmin.from('agendamentos').select('paciente_id').eq('profissional_id', req.profissional.id),
+    supabaseAdmin.from('pacientes').select('id').eq('cadastrado_por_profissional_id', req.profissional.id),
+  ])
+  if (agErr || cadErr) return res.status(500).json({ error: (agErr || cadErr).message })
 
-  const ids = [...new Set(agendamentos.map((a) => a.paciente_id).filter(Boolean))]
+  const ids = [...new Set([
+    ...agendamentos.map((a) => a.paciente_id).filter(Boolean),
+    ...cadastrados.map((p) => p.id),
+  ])]
   if (ids.length === 0) return res.json([])
 
   const { data, error } = await supabaseAdmin.from('pacientes').select('*').in('id', ids).order('nome')
   if (error) return res.status(500).json({ error: error.message })
   res.json(data)
+})
+
+// POST /api/portal/pacientes — o profissional cadastra um novo paciente
+// diretamente pelo portal (ex: atendimento sem agendamento prévio).
+router.post('/pacientes', async (req, res) => {
+  const { nome, telefone, cpf, data_nascimento: dataNascimento, email, endereco, alergias, medicamentos_uso: medicamentosUso, observacoes } = req.body || {}
+  if (!nome?.trim() || !telefone?.trim()) {
+    return res.status(400).json({ error: 'Nome e telefone são obrigatórios.' })
+  }
+
+  const telefoneLimpo = limparTelefone(telefone)
+  const { data: existente } = await supabaseAdmin.from('pacientes').select('id').eq('telefone', telefoneLimpo).eq('ativo', true).maybeSingle()
+  if (existente) return res.status(409).json({ error: 'Já existe um paciente ativo com esse telefone.' })
+
+  const { data, error } = await supabaseAdmin
+    .from('pacientes')
+    .insert({
+      nome: nome.trim(),
+      telefone: telefoneLimpo,
+      cpf: cpf || null,
+      data_nascimento: dataNascimento || null,
+      email: email || null,
+      endereco: endereco || null,
+      alergias: alergias || null,
+      medicamentos_uso: medicamentosUso || null,
+      observacoes: observacoes || null,
+      cadastrado_por_profissional_id: req.profissional.id,
+    })
+    .select()
+    .single()
+  if (error) return res.status(400).json({ error: error.message })
+  res.status(201).json(data)
 })
 
 router.get('/pacientes/:id', async (req, res) => {

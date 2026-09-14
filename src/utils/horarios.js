@@ -2,12 +2,12 @@ export function todayYmd(timeZone = 'America/Recife') {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }
 
-function toMinutes(hhmm) {
+export function toMinutes(hhmm) {
   const [h, m] = hhmm.split(':').map(Number)
   return h * 60 + m
 }
 
-function toHHMM(totalMinutes) {
+export function toHHMM(totalMinutes) {
   const h = Math.floor(totalMinutes / 60).toString().padStart(2, '0')
   const m = (totalMinutes % 60).toString().padStart(2, '0')
   return `${h}:${m}`
