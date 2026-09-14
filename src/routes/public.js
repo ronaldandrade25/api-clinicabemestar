@@ -1,0 +1,136 @@
+import { Router } from 'express'
+import { supabaseAdmin } from '../supabase.js'
+import { horariosDisponiveis } from '../services/disponibilidade.js'
+import {
+  criarAgendamento,
+  buscarAgendamentosPorTelefone,
+  reagendar,
+  cancelar,
+} from '../services/agendamentos.js'
+import { todayYmd } from '../utils/horarios.js'
+
+// Rotas usadas pelo site público (sem login). O frontend nunca acessa as
+// tabelas do Supabase diretamente — tudo passa por aqui, com a service_role
+// key só no backend, para manter pacientes/prontuário fora de alcance do anon.
+const router = Router()
+
+router.get('/config', async (_req, res) => {
+  const { data, error } = await supabaseAdmin.from('config_clinica').select('*').eq('id', 1).single()
+  if (error) return res.status(500).json({ error: 'Erro ao buscar configurações.' })
+  res.json(data)
+})
+
+router.get('/profissionais', async (_req, res) => {
+  const { data, error } = await supabaseAdmin
+    .from('profissionais')
+    .select('id, nome, especialidade, foto_url')
+    .eq('ativo', true)
+  if (error) return res.status(500).json({ error: 'Erro ao buscar profissionais.' })
+  res.json(data)
+})
+
+router.get('/servicos', async (_req, res) => {
+  const { data, error } = await supabaseAdmin
+    .from('servicos')
+    .select('id, nome, especialidade, valor, tempo_min')
+    .eq('ativo', true)
+  if (error) return res.status(500).json({ error: 'Erro ao buscar serviços.' })
+  res.json(data)
+})
+
+router.get('/horarios-disponiveis', async (req, res) => {
+  const data = req.query.data || todayYmd()
+  const profissionalId = req.query.profissional_id || null
+
+  try {
+    const horarios = await horariosDisponiveis({ data, profissionalId })
+    res.json({ data, horarios })
+  } catch (err) {
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[public] GET /horarios-disponiveis:', err)
+    res.status(500).json({ error: 'Erro ao consultar horários.' })
+  }
+})
+
+router.post('/agendamentos', async (req, res) => {
+  const { telefone, nome, data, hora, servico_id: servicoId, profissional_id: profissionalId, tipo_consulta: tipoConsulta, motivo } = req.body || {}
+
+  if (!telefone || !nome || !data || !hora) {
+    return res.status(400).json({ error: 'telefone, nome, data e hora são obrigatórios.' })
+  }
+
+  try {
+    const agendamento = await criarAgendamento({
+      telefone,
+      nomePaciente: nome,
+      data,
+      hora,
+      servicoId: servicoId || null,
+      profissionalId: profissionalId || null,
+      tipoConsulta,
+      motivo,
+      origem: 'site',
+    })
+    res.status(201).json({ id: agendamento.id, status: agendamento.status })
+  } catch (err) {
+    if (err.code === 'SLOT_TAKEN') return res.status(409).json({ error: err.message })
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[public] POST /agendamentos:', err)
+    res.status(500).json({ error: 'Erro ao criar agendamento.' })
+  }
+})
+
+router.get('/agendamentos', async (req, res) => {
+  const { telefone } = req.query
+  if (!telefone) return res.status(400).json({ error: "'telefone' é obrigatório." })
+
+  try {
+    const agendamentos = await buscarAgendamentosPorTelefone(telefone)
+    res.json(agendamentos.map((a) => ({
+      id: a.id,
+      servico: a.servico_nome || '',
+      profissional: a.profissional_nome || '',
+      data: a.data,
+      hora: a.hora?.slice(0, 5),
+      status: a.status,
+    })))
+  } catch (err) {
+    console.error('[public] GET /agendamentos:', err)
+    res.status(500).json({ error: 'Erro ao buscar agendamentos.' })
+  }
+})
+
+router.put('/agendamentos/:id', async (req, res) => {
+  const { telefone, data, hora } = req.body || {}
+  if (!telefone || !data || !hora) {
+    return res.status(400).json({ error: 'telefone, data e hora são obrigatórios.' })
+  }
+
+  try {
+    const agendamento = await reagendar(req.params.id, { telefone, novaData: data, novaHora: hora })
+    res.json({ id: agendamento.id, data: agendamento.data, hora: agendamento.hora, status: agendamento.status })
+  } catch (err) {
+    if (err.code === 'SLOT_TAKEN') return res.status(409).json({ error: err.message })
+    if (err.code === 'FORBIDDEN') return res.status(403).json({ error: err.message })
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[public] PUT /agendamentos/:id:', err)
+    res.status(500).json({ error: 'Erro ao reagendar.' })
+  }
+})
+
+router.delete('/agendamentos/:id', async (req, res) => {
+  const { telefone } = req.query
+  if (!telefone) return res.status(400).json({ error: "'telefone' é obrigatório." })
+
+  try {
+    await cancelar(req.params.id, { telefone })
+    res.json({ success: true })
+  } catch (err) {
+    if (err.code === 'FORBIDDEN') return res.status(403).json({ error: err.message })
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[public] DELETE /agendamentos/:id:', err)
+    res.status(500).json({ error: 'Erro ao cancelar.' })
+  }
+})
+
+export default router
