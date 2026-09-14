@@ -38,6 +38,17 @@ router.get('/servicos', async (_req, res) => {
   res.json(data)
 })
 
+// Profissionais ativos que realizam um serviço específico — usado no site
+// para, ao escolher o serviço, mostrar só quem atende naquela especialidade.
+router.get('/servicos/:id/profissionais', async (req, res) => {
+  const { data, error } = await supabaseAdmin
+    .from('servico_profissionais')
+    .select('profissionais(id, nome, especialidade, foto_url, ativo)')
+    .eq('servico_id', req.params.id)
+  if (error) return res.status(500).json({ error: 'Erro ao buscar profissionais do serviço.' })
+  res.json(data.map((d) => d.profissionais).filter((p) => p?.ativo))
+})
+
 router.get('/horarios-disponiveis', async (req, res) => {
   const data = req.query.data || todayYmd()
   const profissionalId = req.query.profissional_id || null

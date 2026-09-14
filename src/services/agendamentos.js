@@ -103,6 +103,40 @@ export async function reagendar(id, { telefone, novaData, novaHora }) {
   return data
 }
 
+// Marca um agendamento como concluído e gera automaticamente uma conta a
+// receber (pendente) a partir dele, refletindo a operação real da clínica no
+// financeiro. Usado tanto pelo admin quanto pelo portal do profissional
+// (nesse caso, profissionalId garante que ele só conclui os próprios).
+export async function concluirAgendamento(id, { profissionalId } = {}) {
+  let query = supabaseAdmin.from('agendamentos').update({ status: 'concluido' }).eq('id', id)
+  if (profissionalId) query = query.eq('profissional_id', profissionalId)
+
+  const { data, error } = await query.select().maybeSingle()
+  if (error) throw error
+  if (!data) throw Object.assign(new Error('Agendamento não encontrado.'), { code: 'NOT_FOUND' })
+
+  const { data: pagamentoExistente } = await supabaseAdmin
+    .from('financeiro_pagamentos')
+    .select('id')
+    .eq('agendamento_id', data.id)
+    .maybeSingle()
+
+  if (!pagamentoExistente) {
+    await supabaseAdmin.from('financeiro_pagamentos').insert({
+      agendamento_id: data.id,
+      profissional_id: data.profissional_id,
+      paciente_nome: data.paciente_nome,
+      profissional_nome: data.profissional_nome,
+      servico_nome: data.servico_nome,
+      valor: data.servico_valor || 0,
+      forma_pagamento: data.forma_pagamento || null,
+      status: 'pendente',
+    })
+  }
+
+  return data
+}
+
 export async function cancelar(id, { telefone }) {
   const agendamento = await obterAgendamentoOuFalhar(id)
   validarDonoPorTelefone(agendamento, telefone)

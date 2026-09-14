@@ -31,6 +31,12 @@ export async function horariosDisponiveis({ data, profissionalId }) {
 
     if (profissional.dias_folga?.includes(weekday)) return []
 
+    // Horário fixo do próprio profissional (se definido), diferente do
+    // horário geral da clínica — uma exceção pontual dele, se existir,
+    // ainda tem prioridade sobre esse padrão (aplicada logo abaixo).
+    if (profissional.horario_inicio) inicio = profissional.horario_inicio
+    if (profissional.horario_fim) fim = profissional.horario_fim
+
     const { data: excecaoProf } = await supabaseAdmin
       .from('profissional_excecoes')
       .select('*')

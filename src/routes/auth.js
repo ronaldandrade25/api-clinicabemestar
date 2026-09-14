@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { supabase } from '../supabase.js'
 import { requireAuth } from '../middlewares/auth.js'
+import { attachProfissional } from '../middlewares/roles.js'
 import { ALLOWED_EMAILS } from '../config/allowedEmails.js'
 
 const router = Router()
@@ -32,8 +33,8 @@ router.post('/login', async (req, res) => {
   })
 })
 
-router.get('/me', requireAuth, (req, res) => {
-  res.json({ user: { id: req.user.id, email: req.user.email } })
+router.get('/me', requireAuth, attachProfissional, (req, res) => {
+  res.json({ user: { id: req.user.id, email: req.user.email }, profissional: req.profissional })
 })
 
 router.post('/logout', requireAuth, async (req, res) => {

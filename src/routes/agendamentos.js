@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { supabaseAdmin } from '../supabase.js'
-import { criarAgendamento } from '../services/agendamentos.js'
+import { criarAgendamento, concluirAgendamento } from '../services/agendamentos.js'
 
 const router = Router()
 
@@ -77,15 +77,14 @@ router.put('/:id/cancelar', async (req, res) => {
 })
 
 router.put('/:id/concluir', async (req, res) => {
-  const { data, error } = await supabaseAdmin
-    .from('agendamentos')
-    .update({ status: 'concluido' })
-    .eq('id', req.params.id)
-    .select()
-    .maybeSingle()
-  if (error) return res.status(400).json({ error: error.message })
-  if (!data) return res.status(404).json({ error: 'Não encontrado.' })
-  res.json(data)
+  try {
+    const data = await concluirAgendamento(req.params.id)
+    res.json(data)
+  } catch (err) {
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[agendamentos] PUT /:id/concluir:', err)
+    res.status(500).json({ error: 'Erro ao concluir agendamento.' })
+  }
 })
 
 export default router

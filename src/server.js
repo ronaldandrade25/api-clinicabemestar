@@ -7,6 +7,7 @@ import 'express-async-errors'
 
 import { requireAuth } from './middlewares/auth.js'
 import { n8nAuth } from './middlewares/n8nAuth.js'
+import { attachProfissional, requireAdmin, requireProfissional } from './middlewares/roles.js'
 
 import authRoutes from './routes/auth.js'
 import dashboardRoutes from './routes/dashboard.js'
@@ -19,6 +20,7 @@ import financeiroRoutes from './routes/financeiro.js'
 import configRoutes from './routes/config.js'
 import publicRoutes from './routes/public.js'
 import n8nRoutes from './routes/n8n.js'
+import portalRoutes from './routes/portal.js'
 
 const app = express()
 
@@ -77,15 +79,21 @@ app.use('/api/n8n', n8nAuth, n8nRoutes)
 // Login do painel
 app.use('/api/auth', authRoutes)
 
-// Rotas do painel admin — protegidas por JWT do Supabase Auth
-app.use('/api/dashboard', requireAuth, dashboardRoutes)
-app.use('/api/pacientes', requireAuth, pacientesRoutes)
-app.use('/api/profissionais', requireAuth, profissionaisRoutes)
-app.use('/api/servicos', requireAuth, servicosRoutes)
-app.use('/api/agendamentos', requireAuth, agendamentosRoutes)
-app.use('/api/prontuario', requireAuth, prontuarioRoutes)
-app.use('/api/financeiro', requireAuth, financeiroRoutes)
-app.use('/api/config', requireAuth, configRoutes)
+// Rotas do painel admin — protegidas por JWT do Supabase Auth e restritas a
+// contas de administração/recepção (um profissional com login vinculado não
+// acessa estas rotas, só o portal dele em /api/portal).
+app.use('/api/dashboard', requireAuth, attachProfissional, requireAdmin, dashboardRoutes)
+app.use('/api/pacientes', requireAuth, attachProfissional, requireAdmin, pacientesRoutes)
+app.use('/api/profissionais', requireAuth, attachProfissional, requireAdmin, profissionaisRoutes)
+app.use('/api/servicos', requireAuth, attachProfissional, requireAdmin, servicosRoutes)
+app.use('/api/agendamentos', requireAuth, attachProfissional, requireAdmin, agendamentosRoutes)
+app.use('/api/prontuario', requireAuth, attachProfissional, requireAdmin, prontuarioRoutes)
+app.use('/api/financeiro', requireAuth, attachProfissional, requireAdmin, financeiroRoutes)
+app.use('/api/config', requireAuth, attachProfissional, requireAdmin, configRoutes)
+
+// Portal do profissional — só acessível por quem tem login vinculado em
+// profissionais.auth_user_id; tudo aqui é escopado ao próprio profissional.
+app.use('/api/portal', requireAuth, attachProfissional, requireProfissional, portalRoutes)
 
 app.use((_req, res) => {
   res.status(404).json({ error: 'Rota não encontrada' })
