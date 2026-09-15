@@ -21,6 +21,7 @@ import configRoutes from './routes/config.js'
 import publicRoutes from './routes/public.js'
 import n8nRoutes from './routes/n8n.js'
 import portalRoutes from './routes/portal.js'
+import { startSelfPing } from './utils/selfPing.js'
 
 const app = express()
 
@@ -111,4 +112,5 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001
 app.listen(PORT, () => {
   console.log(`Backend Clínica Bem Estar rodando na porta ${PORT}`)
+  startSelfPing()
 })
