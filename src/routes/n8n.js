@@ -28,7 +28,10 @@ router.get('/servicos', async (_req, res) => {
     .select('id, nome, especialidade, valor, tempo_min')
     .eq('ativo', true)
   if (error) return res.status(500).json({ error: 'Erro ao buscar serviços.' })
-  res.json(data)
+  res.json(data.map((s) => ({
+    ...s,
+    valor_formatado: `R$ ${Number(s.valor).toFixed(2).replace('.', ',')}`,
+  })))
 })
 
 router.get('/horarios-disponiveis', async (req, res) => {
@@ -134,6 +137,42 @@ router.delete('/agendamentos/:id', async (req, res) => {
     if (err.code === 'FORBIDDEN') return res.status(403).json({ error: err.message })
     if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
     console.error('[n8n] DELETE /agendamentos/:id:', err)
+    res.status(500).json({ error: 'Erro ao cancelar.' })
+  }
+})
+
+// Equivalentes em POST às rotas PUT/DELETE acima, para clientes que só
+// suportam GET/POST (ex.: Intenções do GPT Maker). Reaproveitam as mesmas
+// funções de serviço — nenhuma regra de negócio duplicada.
+router.post('/agendamentos/:id/reagendar', async (req, res) => {
+  const { telefone, data, hora } = req.body || {}
+  if (!telefone || !data || !hora) {
+    return res.status(400).json({ error: 'telefone, data e hora são obrigatórios.' })
+  }
+
+  try {
+    const agendamento = await reagendar(req.params.id, { telefone, novaData: data, novaHora: hora })
+    res.json({ id: agendamento.id, data: agendamento.data, hora: agendamento.hora, status: agendamento.status })
+  } catch (err) {
+    if (err.code === 'SLOT_TAKEN') return res.status(409).json({ error: err.message })
+    if (err.code === 'FORBIDDEN') return res.status(403).json({ error: err.message })
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[n8n] POST /agendamentos/:id/reagendar:', err)
+    res.status(500).json({ error: 'Erro ao reagendar.' })
+  }
+})
+
+router.post('/agendamentos/:id/cancelar', async (req, res) => {
+  const { telefone } = req.body || {}
+  if (!telefone) return res.status(400).json({ error: "'telefone' é obrigatório." })
+
+  try {
+    await cancelar(req.params.id, { telefone })
+    res.json({ success: true })
+  } catch (err) {
+    if (err.code === 'FORBIDDEN') return res.status(403).json({ error: err.message })
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message })
+    console.error('[n8n] POST /agendamentos/:id/cancelar:', err)
     res.status(500).json({ error: 'Erro ao cancelar.' })
   }
 })
